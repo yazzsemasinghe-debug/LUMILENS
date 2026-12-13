@@ -2,14 +2,10 @@
 <?php
 session_start();
 
-// Remove admin session only
-unset($_SESSION['admin_id']);
-unset($_SESSION['admin_name']);
+$_SESSION = [];
 
-// Regenerate session ID without destroying customer session
-session_regenerate_id(true);
+session_destroy();
 
-// Redirect to admin login
-header("Location: login.php");
+header("Location: index.php");
 exit();
 ?>

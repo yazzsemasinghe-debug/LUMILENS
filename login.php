@@ -1,197 +1,420 @@
 
 <?php
 session_start();
-require_once "../db.php";
+require_once 'db.php';
 
 $error = "";
 
+// Redirect users who are already logged in
+if (isset($_SESSION['role'])) {
+
+    if ($_SESSION['role'] === 'CUSTOMER') {
+        header("Location: index.php");
+        exit();
+    }
+
+    if ($_SESSION['role'] === 'PHOTOGRAPHER') {
+        header("Location: photographer/dashboard.php");
+        exit();
+    }
+
+    if ($_SESSION['role'] === 'ADMIN' && isset($_SESSION['admin_id'])) {
+        header("Location: admin/dashboard.php");
+        exit();
+    }
+}
+
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
-    $email = trim($_POST["email"] ?? "");
-    $password = $_POST["password"] ?? "";
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
 
-    $sql = "SELECT id, name, email, password_hash
-            FROM admins WHERE email = ? LIMIT 1";
+    if (empty($email) || empty($password)) {
 
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
+        $error = "Please enter your email and password.";
 
-    $result = $stmt->get_result();
+    } else {
 
-    if ($admin = $result->fetch_assoc()) {
+        /*
+         * FIRST: Check the separate ADMINS table
+         */
 
-        if (password_verify($password, $admin["password_hash"])) {
+        $stmt = $conn->prepare(
+            "SELECT id, name, email, password_hash
+             FROM admins
+             WHERE email = ?
+             LIMIT 1"
+        );
+
+        $stmt->bind_param("s", $email);
+        $stmt->execute();
+
+        $adminResult = $stmt->get_result();
+        $admin = $adminResult->fetch_assoc();
+
+        $stmt->close();
+
+        if ($admin && password_verify($password, $admin['password_hash'])) {
 
             session_regenerate_id(true);
 
-            $_SESSION["admin_id"] = $admin["id"];
-            $_SESSION["admin_name"] = $admin["name"];
+            // Clear previous account session data
+            unset(
+                $_SESSION['user_id'],
+                $_SESSION['full_name'],
+                $_SESSION['email'],
+                $_SESSION['photographer_id'],
+                $_SESSION['admin_id'],
+                $_SESSION['admin_name']
+            );
 
-            header("Location: dashboard.php");
-            exit;
+            $_SESSION['admin_id'] = $admin['id'];
+            $_SESSION['admin_name'] = $admin['name'];
+            $_SESSION['email'] = $admin['email'];
+            $_SESSION['role'] = 'ADMIN';
+
+            header("Location: admin/dashboard.php");
+            exit();
 
         } else {
-            $error = "Invalid email or password.";
+
+            /*
+             * SECOND: Check CUSTOMER / PHOTOGRAPHER
+             */
+
+            $stmt = $conn->prepare(
+                "SELECT user_id, full_name, email, password, role
+                 FROM users
+                 WHERE email = ?
+                 LIMIT 1"
+            );
+
+            $stmt->bind_param("s", $email);
+            $stmt->execute();
+
+            $result = $stmt->get_result();
+            $user = $result->fetch_assoc();
+
+            $stmt->close();
+
+            if (
+                $user &&
+                password_verify($password, $user['password']) &&
+                in_array($user['role'], ['CUSTOMER', 'PHOTOGRAPHER'], true)
+            ) {
+
+                session_regenerate_id(true);
+
+                // Clear previous account session data
+                unset(
+                    $_SESSION['user_id'],
+                    $_SESSION['full_name'],
+                    $_SESSION['email'],
+                    $_SESSION['photographer_id'],
+                    $_SESSION['admin_id'],
+                    $_SESSION['admin_name']
+                );
+
+                $_SESSION['user_id'] = $user['user_id'];
+                $_SESSION['full_name'] = $user['full_name'];
+                $_SESSION['email'] = $user['email'];
+                $_SESSION['role'] = $user['role'];
+
+                if ($user['role'] === 'CUSTOMER') {
+
+                    header("Location: index.php");
+                    exit();
+
+                } elseif ($user['role'] === 'PHOTOGRAPHER') {
+
+                    // Get photographer profile ID
+                    $photographerStmt = $conn->prepare(
+                        "SELECT photographer_id
+                         FROM photographers
+                         WHERE user_id = ?
+                         LIMIT 1"
+                    );
+
+                    $photographerStmt->bind_param("i", $user['user_id']);
+                    $photographerStmt->execute();
+
+                    $photographerResult = $photographerStmt->get_result();
+                    $photographer = $photographerResult->fetch_assoc();
+
+                    $photographerStmt->close();
+
+                    if ($photographer) {
+
+                        $_SESSION['photographer_id'] =
+                            $photographer['photographer_id'];
+
+                        header("Location: photographer/dashboard.php");
+                        exit();
+
+                    } else {
+
+                        session_unset();
+
+                        $error = "Photographer profile not found. Please contact the administrator.";
+                    }
+                }
+
+            } else {
+
+                $error = "Invalid email or password.";
+
+            }
         }
-
-    } else {
-        $error = "Invalid email or password.";
     }
-
-    $stmt->close();
 }
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<title>LUMILENS | Admin Login</title>
+<title>Login | LUMILENS</title>
 
 <style>
+
 * {
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+    font-family: Arial, sans-serif;
 }
 
 body {
     min-height: 100vh;
+    background: #0c0c14;
+    color: white;
     display: flex;
     justify-content: center;
     align-items: center;
-    background: #101010;
-    font-family: Arial, sans-serif;
-    color: #fff;
+    padding: 20px;
 }
 
-.login-box {
-    width: 90%;
-    max-width: 420px;
-    padding: 45px 35px;
-    background: #1b1b1b;
-    border: 1px solid #b89b62;
-    border-radius: 12px;
-    box-shadow: 0 15px 45px rgba(0,0,0,.5);
+.login-container {
+    width: 100%;
+    max-width: 470px;
+    background: #15151b;
+    border: 1px solid rgba(210,180,120,0.4);
+    border-radius: 15px;
+    padding: 42px;
+    box-shadow: 0 15px 50px rgba(0,0,0,0.4);
 }
 
 .logo {
     text-align: center;
-    color: #d2b477;
-    font-size: 30px;
-    letter-spacing: 5px;
+    margin-bottom: 35px;
+}
+
+.logo h1 {
+    font-family: Georgia, serif;
+    font-size: 36px;
+    letter-spacing: 4px;
+    color: #d6b77b;
+}
+
+.logo p {
+    font-size: 10px;
+    letter-spacing: 4px;
+    margin-top: 6px;
+}
+
+h2 {
+    text-align: center;
+    font-size: 28px;
     margin-bottom: 10px;
 }
 
 .subtitle {
     text-align: center;
     color: #aaa;
-    font-size: 13px;
-    margin-bottom: 35px;
-    letter-spacing: 2px;
+    margin-bottom: 30px;
+    font-size: 14px;
+    line-height: 1.6;
 }
 
-h2 {
-    text-align: center;
-    margin-bottom: 25px;
-    font-weight: 400;
+.form-group {
+    margin-bottom: 22px;
 }
 
 label {
     display: block;
-    margin-bottom: 8px;
-    color: #ccc;
+    color: #d6b77b;
     font-size: 13px;
+    letter-spacing: 1px;
+    margin-bottom: 10px;
 }
 
 input {
     width: 100%;
-    padding: 13px;
-    margin-bottom: 20px;
-    background: #292929;
-    border: 1px solid #444;
-    border-radius: 5px;
+    padding: 15px;
+    background: #0c0c14;
+    border: 1px solid #41414a;
+    border-radius: 6px;
     color: white;
+    font-size: 14px;
     outline: none;
 }
 
 input:focus {
-    border-color: #d2b477;
+    border-color: #d6b77b;
 }
 
-button {
+.login-btn {
     width: 100%;
-    padding: 14px;
-    background: #c5a66a;
-    color: #111;
+    padding: 15px;
+    background: #d6b77b;
     border: none;
-    border-radius: 5px;
+    border-radius: 6px;
+    color: #111;
     font-weight: bold;
+    font-size: 15px;
     cursor: pointer;
-    letter-spacing: 1px;
+    margin-top: 8px;
+    transition: 0.3s;
 }
 
-button:hover {
-    background: #e0c48b;
+.login-btn:hover {
+    background: #ebd09a;
+    transform: translateY(-2px);
 }
 
 .error {
-    background: #512626;
-    color: #ffbaba;
+    background: rgba(180,40,40,0.15);
+    border: 1px solid #a94442;
+    color: #ff8585;
     padding: 12px;
-    border-radius: 5px;
-    margin-bottom: 18px;
-    font-size: 13px;
+    border-radius: 6px;
     text-align: center;
+    font-size: 13px;
+    margin-bottom: 20px;
 }
 
-.back {
+.success {
+    background: rgba(40,150,80,0.15);
+    border: 1px solid #398b58;
+    color: #8be0a6;
+    padding: 12px;
+    border-radius: 6px;
+    text-align: center;
+    font-size: 13px;
+    margin-bottom: 20px;
+}
+
+.register-link {
+    text-align: center;
+    color: #aaa;
+    font-size: 14px;
+    margin-top: 25px;
+}
+
+.register-link a {
+    color: #d6b77b;
+    text-decoration: none;
+    font-weight: bold;
+}
+
+.back-link {
     display: block;
     text-align: center;
-    margin-top: 25px;
-    color: #c5a66a;
+    margin-top: 22px;
+    color: #aaa;
     text-decoration: none;
     font-size: 13px;
 }
+
+.back-link:hover {
+    color: #d6b77b;
+}
+
+@media(max-width: 500px) {
+    .login-container {
+        padding: 30px 22px;
+    }
+}
+
 </style>
+
 </head>
 
 <body>
 
-<div class="login-box">
+<div class="login-container">
 
-    <div class="logo">LUMILENS</div>
-    <div class="subtitle">PHOTOGRAPHY STUDIO</div>
+    <div class="logo">
+        <h1>LUMILENS</h1>
+        <p>PHOTOGRAPHY STUDIO</p>
+    </div>
 
-    <h2>Admin Login</h2>
+    <h2>Welcome Back</h2>
 
-    <?php if ($error !== ""): ?>
+    <p class="subtitle">
+        Login to access your LUMILENS account.
+    </p>
+
+    <?php if (!empty($error)): ?>
         <div class="error">
-            <?= htmlspecialchars($error) ?>
+            <?php echo htmlspecialchars($error); ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if (
+        isset($_GET['registered']) &&
+        $_GET['registered'] === 'success'
+    ): ?>
+        <div class="success">
+            Account created successfully! Please login.
         </div>
     <?php endif; ?>
 
     <form method="POST" action="">
 
-        <label>Email Address</label>
-        <input type="email" name="email"
-               placeholder="Enter admin email"
-               required>
+        <div class="form-group">
 
-        <label>Password</label>
-        <input type="password" name="password"
-               placeholder="Enter password"
-               required>
+            <label>EMAIL ADDRESS</label>
 
-        <button type="submit">LOGIN TO DASHBOARD</button>
+            <input
+                type="email"
+                name="email"
+                placeholder="Enter your email address"
+                required
+            >
+
+        </div>
+
+        <div class="form-group">
+
+            <label>PASSWORD</label>
+
+            <input
+                type="password"
+                name="password"
+                placeholder="Enter your password"
+                required
+            >
+
+        </div>
+
+        <button type="submit" class="login-btn">
+            LOGIN TO ACCOUNT
+        </button>
 
     </form>
 
-    <a href="../index.php" class="back">
-        ← Back to Website
+    <p class="register-link">
+        Don't have an account?
+        <a href="register.php">Create Account</a>
+    </p>
+
+    <a href="index.php" class="back-link">
+        ← Back to Home
     </a>
 
 </div>

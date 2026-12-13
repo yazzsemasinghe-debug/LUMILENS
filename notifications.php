@@ -1,93 +1,652 @@
+
 <?php
 session_start();
+require_once "db.php";
 
-if (!isset($_SESSION["admin_id"])) {
+// Check login
+if (
+    !isset($_SESSION["user_id"]) ||
+    !in_array($_SESSION["role"] ?? "", ["CUSTOMER", "PHOTOGRAPHER"])
+) {
     header("Location: login.php");
     exit;
 }
 
-require_once "../db.php";
-$adminId = (int)$_SESSION["admin_id"];
-$adminName = htmlspecialchars($_SESSION["admin_name"] ?? "Admin", ENT_QUOTES, "UTF-8");
+$userId = (int) $_SESSION["user_id"];
+$role = $_SESSION["role"];
 
-function e($value) {
-    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+// CSRF token
+if (empty($_SESSION["notification_csrf"])) {
+    $_SESSION["notification_csrf"] = bin2hex(random_bytes(32));
 }
 
-if (empty($_SESSION["admin_notification_csrf"])) {
-    $_SESSION["admin_notification_csrf"] = bin2hex(random_bytes(32));
-}
-$csrfToken = $_SESSION["admin_notification_csrf"];
-$message = "";
-
+// Mark notifications as read
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $postedToken = $_POST["csrf_token"] ?? "";
-    if (!hash_equals($csrfToken, $postedToken)) {
-        http_response_code(403);
-        exit("Invalid security token. Please refresh the page and try again.");
+
+    if (
+        !hash_equals(
+            $_SESSION["notification_csrf"],
+            $_POST["csrf_token"] ?? ""
+        )
+    ) {
+        die("Invalid request.");
     }
 
     if (isset($_POST["mark_read"])) {
-        $notificationId = (int)($_POST["notification_id"] ?? 0);
-        $stmt = $conn->prepare("UPDATE admin_notifications SET is_read = 1 WHERE admin_notification_id = ? AND admin_id = ?");
-        $stmt->bind_param("ii", $notificationId, $adminId);
+
+        $notificationId = (int) ($_POST["notification_id"] ?? 0);
+
+        $stmt = $conn->prepare(
+            "UPDATE notifications
+             SET is_read = 1
+             WHERE notification_id = ? AND user_id = ?"
+        );
+
+        $stmt->bind_param("ii", $notificationId, $userId);
         $stmt->execute();
         $stmt->close();
-        header("Location: notifications.php?updated=1");
-        exit;
     }
 
     if (isset($_POST["mark_all"])) {
-        $stmt = $conn->prepare("UPDATE admin_notifications SET is_read = 1 WHERE admin_id = ? AND is_read = 0");
-        $stmt->bind_param("i", $adminId);
+
+        $stmt = $conn->prepare(
+            "UPDATE notifications
+             SET is_read = 1
+             WHERE user_id = ?"
+        );
+
+        $stmt->bind_param("i", $userId);
         $stmt->execute();
         $stmt->close();
-        header("Location: notifications.php?updated=all");
-        exit;
+    }
+
+    header("Location: notifications.php");
+    exit;
+}
+
+// Get notifications
+$stmt = $conn->prepare(
+    "SELECT notification_id, title, message,
+            notification_type, is_read, created_at
+     FROM notifications
+     WHERE user_id = ?
+     ORDER BY created_at DESC, notification_id DESC"
+);
+
+$stmt->bind_param("i", $userId);
+$stmt->execute();
+
+$result = $stmt->get_result();
+
+$notifications = [];
+$unreadCount = 0;
+
+while ($row = $result->fetch_assoc()) {
+
+    $notifications[] = $row;
+
+    if ((int) $row["is_read"] === 0) {
+        $unreadCount++;
     }
 }
 
-$unreadCount = 0;
-$countStmt = $conn->prepare("SELECT COUNT(*) AS total FROM admin_notifications WHERE admin_id = ? AND is_read = 0");
-$countStmt->bind_param("i", $adminId);
-$countStmt->execute();
-$unreadCount = (int)($countStmt->get_result()->fetch_assoc()["total"] ?? 0);
-$countStmt->close();
+$stmt->close();
 
-$listStmt = $conn->prepare("SELECT admin_notification_id, title, message, notification_type, is_read, created_at FROM admin_notifications WHERE admin_id = ? ORDER BY created_at DESC");
-$listStmt->bind_param("i", $adminId);
-$listStmt->execute();
-$notifications = $listStmt->get_result();
+function e($value) {
+    return htmlspecialchars((string) $value, ENT_QUOTES, "UTF-8");
+}
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>LUMILENS | Admin Notifications</title>
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+
+<title>LUMILENS | Notifications</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+
 <style>
-*{box-sizing:border-box;margin:0;padding:0}body{min-height:100vh;background:linear-gradient(rgba(8,11,18,.88),rgba(8,11,18,.94)),url('../assets/images/admin-background.png') center/cover fixed;color:#fff;font-family:Poppins,sans-serif}header{padding:22px 7%;background:rgba(23,24,32,.96);border-bottom:1px solid #c6a46a;display:flex;justify-content:space-between;align-items:center;gap:15px}.logo{font:700 27px 'Playfair Display',serif;letter-spacing:4px;color:#d2b477}.header-links{display:flex;gap:20px;align-items:center}.header-links a{color:#d2b477;text-decoration:none;font-size:13px}.header-links a:hover{color:#fff}main{max-width:1000px;margin:auto;padding:50px 20px}h1{font:700 36px 'Playfair Display',serif;color:#d2b477;margin-bottom:8px}.subtitle{color:#aaa;margin-bottom:25px;font-size:14px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:22px}.count{color:#ddd;font-size:13px}.count strong{color:#e0c48b}.mark-all{border:0;background:#c6a46a;color:#111;padding:10px 17px;border-radius:5px;font:600 12px Poppins;cursor:pointer}.mark-all:hover{background:#e0c58f}.notice{background:#171820;border:1px solid #65553b;border-radius:10px;padding:22px;margin-bottom:14px;display:flex;justify-content:space-between;gap:20px}.notice.unread{border-left:4px solid #c6a46a;background:#1d1d24}.notice h2{font:600 20px 'Playfair Display',serif;color:#e0c48b;margin-bottom:7px}.notice p{color:#ddd;font-size:13px;line-height:1.7;overflow-wrap:anywhere}.meta{color:#888;font-size:11px;margin-top:10px}.type{display:inline-block;color:#d2b477;border:1px solid #65553b;border-radius:20px;padding:3px 9px;font-size:10px;margin-bottom:9px}.read-btn{align-self:center;white-space:nowrap;border:1px solid #c6a46a;background:transparent;color:#d2b477;padding:9px 13px;border-radius:5px;cursor:pointer;font:500 11px Poppins}.read-btn:hover{background:#c6a46a;color:#111}.empty{padding:35px;text-align:center;background:#171820;border:1px solid #65553b;border-radius:10px;color:#aaa}@media(max-width:600px){header{padding:18px;flex-wrap:wrap}.logo{font-size:22px}main{padding:32px 15px}h1{font-size:29px}.notice{flex-direction:column}.read-btn{align-self:flex-start}}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    background: #080b12;
+    color: #fff;
+    font-family: 'Poppins', sans-serif;
+    min-height: 100vh;
+}
+
+/* NAVIGATION BAR */
+
+header {
+    width: 100%;
+    background: rgba(8, 11, 18, 0.97);
+    border-bottom: 1px solid rgba(198,164,106,0.25);
+    padding: 18px 4%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+}
+
+.logo {
+    text-decoration: none;
+    color: #f5e9d8;
+    font-family: 'Playfair Display', serif;
+    font-size: 30px;
+    letter-spacing: 4px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.logo span {
+    color: #c6a46a;
+}
+
+.logo small {
+    display: block;
+    font-family: 'Poppins', sans-serif;
+    font-size: 9px;
+    letter-spacing: 4px;
+    color: #c6b99e;
+    margin-top: -4px;
+}
+
+.nav-links {
+    display: flex;
+    align-items: center;
+    gap: 32px;
+}
+
+.nav-links a {
+    color: #ddd;
+    text-decoration: none;
+    font-size: 14px;
+    transition: .3s;
+}
+
+.nav-links a:hover,
+.nav-links a.active {
+    color: #c6a46a;
+}
+
+.nav-login {
+    border: 1px solid #c6a46a;
+    color: #d8bd85 !important;
+    padding: 12px 28px;
+    border-radius: 5px;
+}
+
+.nav-login:hover {
+    background: #c6a46a;
+    color: #111 !important;
+}
+
+.menu-toggle {
+    display: none;
+    background: transparent;
+    border: 1px solid #c6a46a;
+    color: #d8bd85;
+    font-size: 25px;
+    padding: 5px 12px;
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+/* MAIN CONTENT */
+
+main {
+    max-width: 1250px;
+    margin: 65px auto;
+    padding: 0 25px;
+}
+
+.heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    margin-bottom: 35px;
+}
+
+.heading h1 {
+    font-family: 'Playfair Display', serif;
+    font-size: 43px;
+    color: #d8bd85;
+}
+
+.subtitle {
+    color: #aaa;
+    margin-top: 8px;
+    font-size: 15px;
+}
+
+.unread {
+    color: #d8bd85;
+    margin-top: 13px;
+    font-size: 14px;
+}
+
+.gold-btn {
+    border: none;
+    background: #c6a46a;
+    color: #111;
+    padding: 13px 22px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-weight: 600;
+    font-family: inherit;
+    transition: .3s;
+}
+
+.gold-btn:hover {
+    background: #e0c48b;
+    transform: translateY(-2px);
+}
+
+/* NOTIFICATION CARDS */
+
+.notification {
+    background: #17171f;
+    border: 1px solid #39343a;
+    border-left: 4px solid #6c6558;
+    border-radius: 9px;
+    padding: 25px;
+    margin-bottom: 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    transition: .3s;
+}
+
+.notification:hover {
+    border-color: #c6a46a;
+    transform: translateY(-2px);
+}
+
+.notification.unread-item {
+    border-left-color: #c6a46a;
+    background: #1d1b1a;
+}
+
+.notification h3 {
+    color: #d8bd85;
+    font-family: 'Playfair Display', serif;
+    font-size: 22px;
+    margin-bottom: 9px;
+}
+
+.notification p {
+    color: #ccc;
+    line-height: 1.8;
+    font-size: 14px;
+}
+
+.meta {
+    color: #888;
+    font-size: 12px;
+    margin-top: 13px;
+}
+
+.type {
+    display: inline-block;
+    color: #d8bd85;
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    margin-bottom: 10px;
+    text-transform: uppercase;
+}
+
+.read-btn {
+    background: transparent;
+    border: 1px solid #c6a46a;
+    color: #d8bd85;
+    padding: 10px 15px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+    transition: .3s;
+}
+
+.read-btn:hover {
+    background: #c6a46a;
+    color: #111;
+}
+
+/* EMPTY STATE */
+
+.empty {
+    text-align: center;
+    padding: 90px 20px;
+    background: #17171f;
+    border: 1px solid #49413a;
+    border-radius: 10px;
+    color: #aaa;
+}
+
+.empty h2 {
+    font-family: 'Playfair Display', serif;
+    color: #d8bd85;
+    font-size: 28px;
+    margin-bottom: 15px;
+}
+
+.empty p {
+    font-size: 15px;
+}
+
+/* FOOTER */
+
+footer {
+    text-align: center;
+    padding: 30px 15px;
+    border-top: 1px solid rgba(198,164,106,.2);
+    color: #888;
+    font-size: 12px;
+    margin-top: 80px;
+}
+
+footer span {
+    color: #c6a46a;
+}
+
+/* RESPONSIVE */
+
+@media(max-width: 1050px) {
+
+    .nav-links {
+        gap: 18px;
+    }
+
+    .nav-links a {
+        font-size: 13px;
+    }
+
+}
+
+@media(max-width: 800px) {
+
+    header {
+        padding: 17px 22px;
+        flex-wrap: wrap;
+    }
+
+    .menu-toggle {
+        display: block;
+    }
+
+    .nav-links {
+        display: none;
+        width: 100%;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0;
+        padding-top: 20px;
+    }
+
+    .nav-links.show {
+        display: flex;
+    }
+
+    .nav-links a {
+        width: 100%;
+        padding: 13px 0;
+        border-bottom: 1px solid rgba(198,164,106,.12);
+    }
+
+    .nav-login {
+        text-align: center;
+        margin-top: 12px;
+    }
+
+    .heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .heading h1 {
+        font-size: 35px;
+    }
+
+}
+
+@media(max-width: 600px) {
+
+    main {
+        margin: 40px auto;
+        padding: 0 18px;
+    }
+
+    .notification {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .notification form {
+        width: 100%;
+    }
+
+    .read-btn {
+        width: 100%;
+    }
+
+    .empty {
+        padding: 60px 15px;
+    }
+
+}
+
 </style>
+
 </head>
+
 <body>
-<header><div class="logo">LUMILENS</div><div class="header-links"><a href="dashboard.php">← Admin Dashboard</a><a href="logout.php">Logout</a></div></header>
+
+<!-- MAIN WEBSITE NAVBAR -->
+
+<header>
+
+    <a href="index.php" class="logo">
+        LUMI<span>LENS</span>
+        <small>PHOTOGRAPHY STUDIO</small>
+    </a>
+
+    <button class="menu-toggle" id="menuToggle" type="button">
+        ☰
+    </button>
+
+    <nav class="nav-links" id="navLinks">
+
+        <a href="index.php">Home</a>
+
+        <a href="index.php#about">About</a>
+
+        <a href="index.php#packages">Packages</a>
+
+        <a href="index.php#portfolio">Portfolio</a>
+
+        <a href="index.php#photographers">Photographers</a>
+
+        <a href="index.php#reviews">Reviews</a>
+
+        <a href="index.php#contact">Contact</a>
+
+        <?php if (isset($_SESSION["user_id"])): ?>
+
+            <a href="my_bookings.php" class="nav-login">
+                My Bookings
+            </a>
+
+        <?php else: ?>
+
+            <a href="login.php" class="nav-login">
+                Login
+            </a>
+
+        <?php endif; ?>
+
+    </nav>
+
+</header>
+
+<!-- NOTIFICATIONS -->
+
 <main>
-<h1>Admin Notifications</h1>
-<p class="subtitle">Stay informed about activity in your LUMILENS system.</p>
-<div class="toolbar"><div class="count">Unread notifications: <strong><?= $unreadCount ?></strong></div>
-<?php if ($unreadCount > 0): ?><form method="POST"><input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>"><button class="mark-all" type="submit" name="mark_all">Mark All as Read</button></form><?php endif; ?>
-</div>
-<?php if (isset($_GET["updated"])): ?><p style="color:#b8dfbd;margin-bottom:15px;font-size:13px;">Notification status updated.</p><?php endif; ?>
-<?php if ($notifications->num_rows > 0): ?>
-<?php while ($item = $notifications->fetch_assoc()): ?>
-<article class="notice <?= (int)$item["is_read"] === 0 ? 'unread' : '' ?>">
-<div><span class="type"><?= e($item["notification_type"] ?? "SYSTEM") ?></span><h2><?= e($item["title"]) ?></h2><p><?= nl2br(e($item["message"])) ?></p><div class="meta"><?= e($item["created_at"]) ?> · <?= (int)$item["is_read"] === 1 ? 'Read' : 'Unread' ?></div></div>
-<?php if ((int)$item["is_read"] === 0): ?><form method="POST"><input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>"><input type="hidden" name="notification_id" value="<?= (int)$item["admin_notification_id"] ?>"><button class="read-btn" type="submit" name="mark_read">Mark as Read</button></form><?php endif; ?>
-</article>
-<?php endwhile; ?>
-<?php else: ?><div class="empty">You have no notifications yet.</div><?php endif; ?>
+
+    <div class="heading">
+
+        <div>
+
+            <h1>Notifications</h1>
+
+            <p class="subtitle">
+                Stay updated with your LUMILENS account.
+            </p>
+
+            <p class="unread">
+                <?= $unreadCount ?> unread notification(s)
+            </p>
+
+        </div>
+
+        <?php if ($unreadCount > 0): ?>
+
+            <form method="POST">
+
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="<?= e($_SESSION["notification_csrf"]) ?>"
+                >
+
+                <button
+                    type="submit"
+                    name="mark_all"
+                    class="gold-btn"
+                >
+                    Mark All as Read
+                </button>
+
+            </form>
+
+        <?php endif; ?>
+
+    </div>
+
+    <?php if (empty($notifications)): ?>
+
+        <div class="empty">
+
+            <h2>No Notifications Yet</h2>
+
+            <p>
+                Your notifications will appear here when there are updates.
+            </p>
+
+        </div>
+
+    <?php else: ?>
+
+        <?php foreach ($notifications as $notification): ?>
+
+            <div class="notification <?= (int)$notification["is_read"] === 0 ? "unread-item" : "" ?>">
+
+                <div>
+
+                    <span class="type">
+                        <?= e($notification["notification_type"]) ?>
+                    </span>
+
+                    <h3>
+                        <?= e($notification["title"]) ?>
+                    </h3>
+
+                    <p>
+                        <?= nl2br(e($notification["message"])) ?>
+                    </p>
+
+                    <div class="meta">
+
+                        <?= e(date(
+                            "d M Y - h:i A",
+                            strtotime($notification["created_at"])
+                        )) ?>
+
+                    </div>
+
+                </div>
+
+                <?php if ((int)$notification["is_read"] === 0): ?>
+
+                    <form method="POST">
+
+                        <input
+                            type="hidden"
+                            name="csrf_token"
+                            value="<?= e($_SESSION["notification_csrf"]) ?>"
+                        >
+
+                        <input
+                            type="hidden"
+                            name="notification_id"
+                            value="<?= (int)$notification["notification_id"] ?>"
+                        >
+
+                        <button
+                            type="submit"
+                            name="mark_read"
+                            class="read-btn"
+                        >
+                            Mark as Read
+                        </button>
+
+                    </form>
+
+                <?php endif; ?>
+
+            </div>
+
+        <?php endforeach; ?>
+
+    <?php endif; ?>
+
 </main>
+
+<footer>
+
+    © <?= date("Y") ?> <span>LUMILENS Photography Studio</span>.
+    All Rights Reserved.
+
+</footer>
+
+<script>
+
+const menuToggle = document.getElementById("menuToggle");
+const navLinks = document.getElementById("navLinks");
+
+menuToggle.addEventListener("click", function() {
+
+    navLinks.classList.toggle("show");
+
+});
+
+</script>
+
 </body>
 </html>
-<?php $listStmt->close(); $conn->close(); ?>
