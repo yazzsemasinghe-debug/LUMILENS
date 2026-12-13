@@ -1,0 +1,11 @@
+
+# Database credentials
+db.php
+test_db.php
+
+# User uploaded files
+uploads/
+*.log
+
+# Local environment
+.env
